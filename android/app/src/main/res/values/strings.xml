@@ -1,0 +1,13 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">TN Digital Pass</string>
+    <string name="title_activity_main">TN Digital Pass</string>
+    <string name="package_name">com.tndigitalpass.app</string>
+    <string name="custom_url_scheme">com.tndigitalpass.app</string>
+    <string name="default_web_client_id">688398324995-9kn8issghkohikne0o0a9sdufm883tq0.apps.googleusercontent.com</string>
+    <string name="tn_firebase_project_id">lateral-course-t9v0l</string>
+    <string name="tn_firebase_app_id">1:688398324995:web:00b2f1f64a414da616c536</string>
+    <string name="tn_firebase_api_key">AIzaSyCyAbX4apZvhsS5SgpN52RvjJw0XNJVPrs</string>
+    <string name="tn_firebase_sender_id">688398324995</string>
+    <string name="tn_firebase_storage_bucket">lateral-course-t9v0l.firebasestorage.app</string>
+</resources>

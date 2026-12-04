@@ -1,0 +1,6 @@
+{
+  "name": "TN Digital Pass",
+  "description": "Smart Bus Pass Management System for Tamil Nadu commuters and transit administrators — online applications, QR verification, live bus tracking, Razorpay payments, and SOS emergency alerts.",
+  "requestFramePermissions": ["geolocation", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

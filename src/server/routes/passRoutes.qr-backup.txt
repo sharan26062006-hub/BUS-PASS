@@ -1,0 +1,150 @@
+Backup of original QR generation & verification URL resolution logic from src/server/routes/passRoutes.ts (prior to connecting https://tnbusverify-9114.ai.studio):
+
+function resolvePreviewOriginUrl(req?: any): string | null {
+  const forwardedHost = String(req?.headers?.['x-forwarded-host'] || '')
+    .split(',')[0]
+    .trim();
+  const forwardedProto = String(req?.headers?.['x-forwarded-proto'] || 'https')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const hostHeader = String(req?.get?.('host') || '').trim();
+
+  const candidates: Array<string | null | undefined> = [
+    forwardedHost ? `${forwardedProto === 'http' ? 'http' : 'https'}://${forwardedHost}` : null,
+    req?.headers?.origin ? String(req.headers.origin) : null,
+    req?.headers?.referer ? String(req.headers.referer) : null,
+    hostHeader ? `https://${hostHeader}` : null,
+    process.env.APP_URL,
+  ];
+
+  for (const candidate of candidates) {
+    const normalized = normalizePreviewHttpsUrl(candidate);
+    if (normalized) {
+      return normalized;
+    }
+  }
+  return null;
+}
+
+export function resolvePublicFrontendBaseUrl(req?: any): {
+  baseUrl: string | null;
+  isPublicDomainConfigured: boolean;
+} {
+  // 1. Explicit PUBLIC_APP_URL env override takes top priority.
+  const explicitPublicUrl = normalizePublicAppUrl(process.env.PUBLIC_APP_URL);
+  if (explicitPublicUrl) {
+    return { baseUrl: explicitPublicUrl, isPublicDomainConfigured: true };
+  }
+
+  // 2. Public HTTPS domain derived from live incoming proxy/host headers (never localhost, private IPs, or AI Studio preview hosts).
+  const forwardedHost = String(req?.headers?.['x-forwarded-host'] || '')
+    .split(',')[0]
+    .trim();
+  const forwardedProto = String(req?.headers?.['x-forwarded-proto'] || 'https')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const hostHeader = String(req?.get?.('host') || '').trim();
+
+  const publicCandidates: Array<string | null | undefined> = [
+    forwardedHost ? `${forwardedProto === 'http' ? 'http' : 'https'}://${forwardedHost}` : null,
+    req?.headers?.origin ? String(req.headers.origin) : null,
+    req?.headers?.referer ? String(req.headers.referer) : null,
+    hostHeader ? `${forwardedProto === 'http' ? 'http' : 'https'}://${hostHeader}` : null,
+    process.env.APP_URL,
+  ];
+
+  for (const candidate of publicCandidates) {
+    const publicUrl = normalizePublicAppUrl(candidate);
+    if (publicUrl) {
+      return { baseUrl: publicUrl, isPublicDomainConfigured: true };
+    }
+  }
+
+  // 3. Non-production preview testing: use live accessible HTTPS preview origin (never localhost:3000 or hardcoded URLs).
+  if (process.env.NODE_ENV !== 'production') {
+    const previewUrl = resolvePreviewOriginUrl(req);
+    if (previewUrl) {
+      return { baseUrl: previewUrl, isPublicDomainConfigured: false };
+    }
+  }
+
+  return { baseUrl: null, isPublicDomainConfigured: false };
+}
+
+export async function ensurePassQrPersisted(
+  pass: typeof digitalPasses.$inferSelect,
+  effectiveStatus: string,
+  applicationStatus?: string | null,
+  req?: any
+): Promise<{
+  pass: typeof digitalPasses.$inferSelect;
+  verifyUrl: string | null;
+  qrDataUrl: string | null;
+  isPublicDomainConfigured: boolean;
+}> {
+  const { isPublicDomainConfigured } = resolvePublicFrontendBaseUrl(req);
+  if (!isPassApprovedForQr(effectiveStatus, applicationStatus)) {
+    return {
+      pass,
+      verifyUrl: null,
+      qrDataUrl: null,
+      isPublicDomainConfigured,
+    };
+  }
+
+  const identifier = pass.passCode || pass.verificationToken;
+  const computedVerifyUrl = buildVerificationUrl(req, identifier);
+  const hasSavedQr =
+    Boolean(pass.qrDataUrl) &&
+    String(pass.qrDataUrl).startsWith('data:image/') &&
+    Boolean(pass.qrVerifyUrl);
+
+  if (hasSavedQr && pass.qrVerifyUrl) {
+    const savedIsPreview = isGooglePreviewHost(pass.qrVerifyUrl);
+    const shouldUpgradePreviewToPublic =
+      savedIsPreview && isPublicDomainConfigured && Boolean(computedVerifyUrl);
+    const explicitPublicUrlOverride = normalizePublicAppUrl(process.env.PUBLIC_APP_URL);
+    const matchesExplicitPublicOverride =
+      !explicitPublicUrlOverride ||
+      !computedVerifyUrl ||
+      pass.qrVerifyUrl === computedVerifyUrl;
+
+    if (!shouldUpgradePreviewToPublic && matchesExplicitPublicOverride) {
+      return {
+        pass,
+        verifyUrl: pass.qrVerifyUrl,
+        qrDataUrl: pass.qrDataUrl!,
+        isPublicDomainConfigured: isPublicDomainConfigured || !savedIsPreview,
+      };
+    }
+  }
+
+  const targetVerifyUrl = computedVerifyUrl || pass.qrVerifyUrl || null;
+  if (!targetVerifyUrl) {
+    return {
+      pass,
+      verifyUrl: null,
+      qrDataUrl: null,
+      isPublicDomainConfigured,
+    };
+  }
+
+  const qrDataUrl = await generatePassQrDataUrlForUrl(targetVerifyUrl);
+  const [updated] = await db
+    .update(digitalPasses)
+    .set({
+      qrVerifyUrl: targetVerifyUrl,
+      qrDataUrl,
+    })
+    .where(eq(digitalPasses.id, pass.id))
+    .returning();
+
+  return {
+    pass: updated || { ...pass, qrVerifyUrl: targetVerifyUrl, qrDataUrl },
+    verifyUrl: targetVerifyUrl,
+    qrDataUrl,
+    isPublicDomainConfigured: isPublicDomainConfigured || !isGooglePreviewHost(targetVerifyUrl),
+  };
+}

@@ -1,0 +1,126 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email is string && (
+          request.auth.token.email == 'sharan26.06.2006@gmail.com' ||
+          request.auth.token.email == 'admin@tndigitalpass.gov.in'
+        ))
+      );
+    }
+
+    function isValidPublicPass(data) {
+      return data.keys().hasAll([
+          'passCode', 'applicationCode', 'ownerUid', 'passengerName',
+          'maskedPhone', 'maskedDob', 'photoPath', 'category',
+          'institutionName', 'department', 'validity', 'source',
+          'destination', 'busNumber', 'routeCode', 'routeName',
+          'applyDate', 'issueDate', 'expiryDate', 'status',
+          'applicationStatus', 'qrGuardHash', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'passCode', 'applicationCode', 'ownerUid', 'passengerName',
+          'maskedPhone', 'maskedDob', 'photoPath', 'category',
+          'institutionName', 'department', 'validity', 'source',
+          'destination', 'busNumber', 'routeCode', 'routeName',
+          'applyDate', 'issueDate', 'expiryDate', 'status',
+          'applicationStatus', 'qrGuardHash', 'createdAt', 'updatedAt'
+        ])
+        && data.passCode is string && data.passCode.size() >= 6 && data.passCode.size() <= 40 && data.passCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.applicationCode is string && data.applicationCode.size() >= 4 && data.applicationCode.size() <= 40
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.passengerName is string && data.passengerName.size() >= 2 && data.passengerName.size() <= 100
+        && data.maskedPhone is string && data.maskedPhone.size() >= 4 && data.maskedPhone.size() <= 24
+        && data.maskedDob is string && data.maskedDob.size() <= 24
+        && data.photoPath is string && data.photoPath.size() <= 512
+        && data.category is string && data.category in ['Student', 'Public']
+        && data.institutionName is string && data.institutionName.size() <= 150
+        && data.department is string && data.department.size() <= 120
+        && data.validity is string && data.validity in ['Daily', 'Weekly', 'Monthly', 'Yearly']
+        && data.source is string && data.source.size() <= 120
+        && data.destination is string && data.destination.size() <= 120
+        && data.busNumber is string && data.busNumber.size() <= 200
+        && data.routeCode is string && data.routeCode.size() <= 40
+        && data.routeName is string && data.routeName.size() <= 160
+        && data.applyDate is string && data.applyDate.size() <= 64
+        && data.issueDate is string && data.issueDate.size() <= 64
+        && data.expiryDate is string && data.expiryDate.size() <= 64
+        && data.status is string && data.status in ['Active', 'Expired', 'Pending', 'Rejected', 'Cancelled', 'Revoked', 'Suspended']
+        && data.applicationStatus is string && data.applicationStatus in ['Pending', 'Approved', 'Rejected']
+        && data.qrGuardHash is string && data.qrGuardHash.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /public_passes/{passId} {
+      // Exact Pass ID lookup for mobile QR verification (masked PII only); block unauthenticated collection scraping
+      allow get: if isValidId(passId);
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(passId)
+        && isValidPublicPass(incoming())
+        && incoming().passCode == passId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (incoming().ownerUid == request.auth.uid && incoming().qrGuardHash.size() >= 16));
+
+      allow update: if isVerifiedUser()
+        && isValidId(passId)
+        && isValidPublicPass(incoming())
+        && incoming().passCode == existing().passCode
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && !(existing().status in ['Revoked', 'Suspended', 'Rejected'])
+            && incoming().status == existing().status
+            && incoming().applicationStatus == existing().applicationStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly(['busNumber', 'photoPath', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(passId);
+    }
+
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+  }
+}
